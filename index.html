@@ -662,11 +662,31 @@
             if (role === 'leader') return 2;     
             return 0; // Viewer
         };
+        // The org chart's current employee list, kept in sync by the App so permission checks can follow the chain of command.
+        const orgScope = { employees: [] };
+        // A login is matched to its own employee record by employee ID (username) or by name.
+        const findOwnEmployee = (user, employees) => {
+            if (!user || !Array.isArray(employees)) return null;
+            const uname = String(user.username || '').trim().toLowerCase();
+            const name = String(user.name || '').trim().toLowerCase();
+            return employees.find(e => uname && String(e.id).toLowerCase() === uname)
+                || employees.find(e => name && String(e.name || '').trim().toLowerCase() === name)
+                || null;
+        };
+        // True when targetEmp reports (directly or indirectly) to the employee this user logs in as.
+        const isOwnTeamMember = (currentUser, targetEmp) => {
+            if (currentUser?.role !== 'leader' || !targetEmp?.id) return false;
+            const own = findOwnEmployee(currentUser, orgScope.employees);
+            if (!own || String(own.id) === String(targetEmp.id)) return false;
+            return isInChainAbove(orgScope.employees, own.id, targetEmp.id);
+        };
         // [V24] Supervisor Self-Edit
         const canEditEmployee = (currentUser, targetEmp) => {
             if (!currentUser) return false;
             if (currentUser.role === 'admin') return true; 
             if (currentUser.dept !== 'ALL' && currentUser.dept !== targetEmp.dept) return false;
+            // A team leader may always edit the people in their own team, whatever the member's position.
+            if (isOwnTeamMember(currentUser, targetEmp)) return true;
             const myRank = getUserRoleRank(currentUser.role);
             const targetRank = getPositionRank(targetEmp.position);
             
@@ -4355,6 +4375,7 @@
             const initialSubDepartmentCatalog = normalizeSubDepartmentCatalog(safeLocalLoad('orgSubDepartments', {}), initialEmployees);
             const [currentUser, setCurrentUser] = useState(() => safeLocalLoad('currentUser', null));
             const [employees, setEmployees] = useState(initialEmployees);
+            orgScope.employees = employees; // permission checks follow this list's chain of command
             const [positions, setPositions] = useState(() => safeLocalLoad('orgPositions', ["Manager", "Supervisor", "Engineer", "Leader", "Operator"]));
             const [departments, setDepartments] = useState(() => safeLocalLoad('orgDepartments', ["ASSEMBLY", "QC", "HR", "EXECUTIVE"]));
             const [subDepartments, setSubDepartments] = useState(initialSubDepartmentCatalog);
@@ -5047,7 +5068,7 @@
                 }
                 // Leaders can only add people below their own rank, in their own department.
                 if (currentUser?.role === 'leader' && !employees.some(e => String(e.id) === String(editingEmployee?.id)) && !canEditEmployee(currentUser, data)) {
-                    alert('Leader เพิ่มได้เฉพาะพนักงานที่ตำแหน่งต่ำกว่าตัวเองในแผนกเดียวกัน');
+                    alert('Leader เพิ่มได้เฉพาะลูกทีมของตัวเอง หรือพนักงานที่ตำแหน่งต่ำกว่าตัวเองในแผนกเดียวกัน');
                     return;
                 }
 
@@ -5121,7 +5142,7 @@
             }, [employees, editingEmployee, updateStateFull, currentUser]);
 
             // Delete by the ID the record was opened with, even if the ID field was edited in the form.
-            const handleDelete = useCallback((formId) => { const id = editingEmployee?.id ?? formId; const target = employees.find(e => String(e.id) === String(id)); if (currentUser?.role === 'leader' && !(target && canEditEmployee(currentUser, target))) { alert('Leader ลบได้เฉพาะพนักงานที่ตำแหน่งต่ำกว่าตัวเองในแผนกเดียวกัน'); return; } const newData = employees.filter(e => String(e.id) !== String(id)); updateStateFull(newData, [], [id]); setIsModalOpen(false); }, [employees, editingEmployee, updateStateFull, currentUser]);
+            const handleDelete = useCallback((formId) => { const id = editingEmployee?.id ?? formId; const target = employees.find(e => String(e.id) === String(id)); if (currentUser?.role === 'leader' && !(target && canEditEmployee(currentUser, target))) { alert('Leader ลบได้เฉพาะลูกทีมของตัวเอง หรือพนักงานที่ตำแหน่งต่ำกว่าตัวเองในแผนกเดียวกัน'); return; } const newData = employees.filter(e => String(e.id) !== String(id)); updateStateFull(newData, [], [id]); setIsModalOpen(false); }, [employees, editingEmployee, updateStateFull, currentUser]);
 
             const resize = useCallback((e) => { if (isResizing.current) { let w = e.clientX; if (w > 150 && w < 500) setSidebarWidth(w); } }, []);
             const stopResizing = useCallback(() => { isResizing.current = false; }, []);
