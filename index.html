@@ -35,6 +35,9 @@
         /* Planned (future) hires: dashed violet outline, faded so they read as "not yet here". */
         .planned-card { border: 2px dashed #8b5cf6 !important; background-color: #f5f3ff !important; opacity: 0.85; }
         .planned-card img { filter: grayscale(0.6); }
+        /* Planned transfer (a real person who will move here): dashed teal, photo kept in colour. */
+        .planned-card.transfer-card { border-color: #0d9488 !important; background-color: #f0fdfa !important; opacity: 0.92; }
+        .planned-card.transfer-card img { filter: none; }
         .flash-active { animation: flash-glow 1.5s infinite; border-color: #eab308 !important; border-width: 2px; z-index: 50 !important; }
         @keyframes flash-glow { 0% { box-shadow: 0 0 0 0 rgba(234, 179, 8, 0.7); transform: scale(1); } 50% { box-shadow: 0 0 0 15px rgba(234, 179, 8, 0); transform: scale(1.1); } 100% { box-shadow: 0 0 0 0 rgba(234, 179, 8, 0); transform: scale(1); } }
         th { cursor: pointer; user-select: none; } th:hover { background-color: #f3f4f6; }
@@ -98,6 +101,44 @@
         const isResignedEmployee = (employee) => String(employee?.status || '').trim().toLowerCase() === 'resigned';
         // Planned (future) hires: shown on the chart for planning, but never counted in current headcount, attendance or skill stats.
         const isPlannedEmployee = (employee) => String(employee?.status || '').trim().toLowerCase() === 'planned';
+        // Planned transfer: a current employee who will move to another department / team later.
+        // They stay (and are counted) where they work now; the destination chart gets a dashed copy (a "ghost") of the same person.
+        const TRANSFER_FIELDS = ['transferDept', 'transferSubDept', 'transferReportsTo', 'transferDate', 'transferReplaces'];
+        const TRANSFER_GHOST_SUFFIX = '::transfer';
+        const hasPlannedTransfer = (employee) => Boolean(String(employee?.transferDept || '').trim());
+        const isTransferGhost = (employee) => Boolean(employee?.transferOf);
+        // The real employee ID (a ghost card has its own internal ID so it can sit in the chart next to the real card).
+        const displayEmployeeId = (employee) => employee?.transferOf || employee?.id;
+        const transferTargetLabel = (employee) => [employee?.transferDept, employee?.transferSubDept].filter(Boolean).join(' / ');
+        // A planned-hire slot (status Planned) that the transfer fills; the slot is hidden from the chart while the transfer is planned.
+        const transferSlotOf = (employee, byId) => {
+            const slot = employee?.transferReplaces ? byId.get(String(employee.transferReplaces)) : null;
+            return slot && isPlannedEmployee(slot) && String(slot.id) !== String(employee.id) ? slot : null;
+        };
+        const buildTransferGhosts = (employees) => {
+            const list = (employees || []).filter(e => e && e.id);
+            const byId = new Map(list.map(e => [String(e.id), e]));
+            return list.filter(e => !isResignedEmployee(e) && !isPlannedEmployee(e) && hasPlannedTransfer(e)).map(e => {
+                const slot = transferSlotOf(e, byId);
+                const ghost = {
+                    ...e,
+                    id: `${e.id}${TRANSFER_GHOST_SUFFIX}`,
+                    transferOf: String(e.id),
+                    transferFromDept: e.dept || '',
+                    transferFromSubDept: e.subDept || '',
+                    transferSlotId: slot ? String(slot.id) : '',
+                    dept: e.transferDept,
+                    subDept: e.transferSubDept || slot?.subDept || '',
+                    reportsTo: e.transferReportsTo || slot?.reportsTo || '',
+                    status: 'Planned',
+                    order: slot ? slot.order : e.order,
+                    extraSubDepts: []
+                };
+                delete ghost.gridCols;
+                return ghost;
+            });
+        };
+        const transferReplacedSlotIds = (ghosts) => new Set((ghosts || []).map(g => g.transferSlotId).filter(Boolean));
         // ---- Language (th / en / zh). Text keys are the original Thai/English UI strings; user-entered data is never translated. ----
         const APP_LANGS = [{ code: 'th', label: 'ไทย' }, { code: 'en', label: 'English' }, { code: 'zh', label: '中文' }];
         const I18N = {
@@ -238,6 +279,30 @@
             "อัปโหลดรูปไม่สำเร็จ: ": { en: "Photo upload failed: ", zh: "照片上传失败：" },
             "พนักงานปัจจุบัน ({n})": { en: "Current employees ({n})", zh: "在职员工 ({n})" },
             "แผนรับ ({n})": { en: "Planned ({n})", zh: "计划招聘 ({n})" },
+            "แผนโยกย้าย": { en: "Planned transfer", zh: "计划调动" },
+            "แผนโยกย้าย — ยังทำงานที่แผนกเดิม ไม่นับรวมในยอดคนของแผนกนี้": { en: "Planned transfer — still working in their current department, not counted here yet", zh: "计划调动 — 仍在原部门工作，暂不计入本部门人数" },
+            "จาก {d}": { en: "From {d}", zh: "来自 {d}" },
+            "ย้ายมา {d}": { en: "Moves in {d}", zh: "调入 {d}" },
+            "ย้ายไป {d}": { en: "Moving to {d}", zh: "将调往 {d}" },
+            "ยังไม่กำหนดวัน": { en: "date not set", zh: "日期未定" },
+            "มีแผนโยกย้ายไปแผนกอื่น (ยังนับอยู่ที่แผนกนี้)": { en: "Planned to move to another department (still counted here)", zh: "计划调往其他部门（仍计入本部门）" },
+            "แผนโยกย้าย (ย้ายไปแผนก/ไลน์อื่นในอนาคต)": { en: "Planned transfer (move to another department / line later)", zh: "计划调动（将来调往其他部门/产线）" },
+            "ยังอยู่และนับยอดที่แผนกเดิม แผนกปลายทางจะเห็นการ์ดเส้นประของคนนี้ เพื่อรู้ว่ามีคนมาประจำแล้ว": { en: "They stay and are counted in their current department. The destination chart shows a dashed card for them, so that team knows the position is filled.", zh: "仍留在原部门并计入人数。目标部门的架构图会以虚线卡片显示此人，表示该岗位已有人选。" },
+            "แผนกปลายทาง": { en: "Destination department", zh: "目标部门" },
+            "-- ไม่มีแผนโยกย้าย --": { en: "-- No planned transfer --", zh: "-- 无调动计划 --" },
+            "ไลน์ / ทีมปลายทาง": { en: "Destination line / team", zh: "目标产线 / 团队" },
+            "มาแทนช่องแผนรับ": { en: "Fills planned slot", zh: "填补计划岗位" },
+            "-- ไม่แทนช่องไหน --": { en: "-- No slot --", zh: "-- 不填补岗位 --" },
+            " · มีคนแทนแล้ว": { en: " · already filled", zh: " · 已有人选" },
+            "หัวหน้าที่แผนกใหม่": { en: "New supervisor", zh: "新主管" },
+            "-- ตามช่องแผนรับ / ไม่ระบุ --": { en: "-- Same as slot / not set --", zh: "-- 同计划岗位 / 未指定 --" },
+            "วันที่จะย้าย": { en: "Transfer date", zh: "调动日期" },
+            "ยืนยันย้ายตอนนี้": { en: "Confirm transfer now", zh: "立即确认调动" },
+            "ย้ายแผนก/ไลน์/หัวหน้าตามแผนแล้ว กด Save เพื่อบันทึก": { en: "Department, line and supervisor updated from the plan. Press Save to keep it.", zh: "已按计划更新部门、产线和主管。请点击保存。" },
+            "ช่องแผนรับที่ถูกแทนจะถูกลบเมื่อกด Save": { en: "The planned slot it fills is removed when you press Save.", zh: "点击保存后将删除被填补的计划岗位。" },
+            "เฉพาะ Admin / Supervisor ที่ตั้งแผนโยกย้ายได้": { en: "Only Admin / Supervisor can set a planned transfer.", zh: "仅管理员 / 主管可以设置调动计划。" },
+            "กรุณาเลือกหัวหน้าที่แผนกใหม่ หรือช่องแผนรับที่จะแทน": { en: "Please choose the new supervisor or the planned slot it fills.", zh: "请选择新主管或要填补的计划岗位。" },
+            "มีคนโยกมาแทน: {n}": { en: "Filled by transfer: {n}", zh: "由调动人员填补：{n}" },
             "ประวัติลาออก ({n})": { en: "Resigned history ({n})", zh: "离职记录 ({n})" },
             "แสดง {n} รายการ": { en: "Showing {n}", zh: "显示 {n} 条" },
             "คนที่วางแผนจะรับ (ไม่นับรวมในยอดพนักงานปัจจุบัน)": { en: "People planned to be hired (not in current headcount)", zh: "计划招聘人员（不计入在职人数）" },
@@ -343,7 +408,7 @@
                 const team = countTeamMembers(employees, employee.id);
                 rows.push({
                     level,
-                    id: employee.id,
+                    id: displayEmployeeId(employee),
                     name: employee.name || '',
                     position: employee.position || '',
                     dept: employee.dept || '',
@@ -552,7 +617,7 @@
                 const shiftText = ['A', 'B'].includes(String(employee.shift || '').toUpperCase()) ? `กะ ${String(employee.shift).toUpperCase()}` : '';
                 const phoneText = employee.showPhone && employee.phone ? `โทร ${employee.phone}` : '';
                 const lines = [
-                    { text: `${isSub ? 'S' : 'P'}  ${employee.id}${isPlannedEmployee(employee) ? '  · แผนรับ' : ''}`, font: { size: 9, bold: true, color: { argb: 'FF6B7280' } } },
+                    { text: `${isSub ? 'S' : 'P'}  ${displayEmployeeId(employee)}${isTransferGhost(employee) ? `  · แผนโยกย้าย จาก ${[employee.transferFromDept, employee.transferFromSubDept].filter(Boolean).join('/')}` : isPlannedEmployee(employee) ? '  · แผนรับ' : ''}`, font: { size: 9, bold: true, color: { argb: 'FF6B7280' } } },
                     { text: employee.name || '', font: { size: 11, bold: true, color: { argb: 'FF111827' } }, note: hasJobDescription(employee) ? ['Job Description', employee.jobDescriptionTh, employee.jobDescription].filter(Boolean).join('\n') : '' },
                     { text: employee.position || '', font: { size: 9, color: { argb: 'FF4B5563' } } },
                     { text: employee.subDept || '', font: { size: 9, color: { argb: 'FF2563EB' } } },
@@ -982,6 +1047,9 @@
             React.useContext(LangContext);
             const isSub = isSubcontractEmployee(employee);
             const isPlanned = isPlannedEmployee(employee);
+            const isGhost = isTransferGhost(employee);
+            const shownId = displayEmployeeId(employee);
+            const movingOut = !isGhost && !isStaging && hasPlannedTransfer(employee);
             const isLeader = (employee.position || "").toLowerCase().includes('leader');
             // With the Skill display on, anyone who has a skill radar gets the wide card: photo and details on the left, radar on the right.
             const skillSummary = React.useContext(SkillSummaryContext)?.get(employee.id);
@@ -1001,7 +1069,7 @@
                 </div>
             );
             const renderJdButton = (position) => (
-                <button type="button" onClick={(e)=>openJobDescription(e, employee.id)} aria-label={`${tr('Job description')} ${employee.name}`} title={tr('Job description')} className={`${position} rounded-full p-1 hover:bg-white/70 ${hasJobDescription(employee) ? 'text-blue-600' : 'text-gray-400'}`}><Icons.FileText size={13}/></button>
+                <button type="button" onClick={(e)=>openJobDescription(e, shownId)} aria-label={`${tr('Job description')} ${employee.name}`} title={tr('Job description')} className={`${position} rounded-full p-1 hover:bg-white/70 ${hasJobDescription(employee) ? 'text-blue-600' : 'text-gray-400'}`}><Icons.FileText size={13}/></button>
             );
             // Wide (formal) card: white card with a dark header band in the theme / custom colour, a grey PROFILE panel and a white SKILL MATRIX panel.
             const headerClass = /^border-[a-z]+-\d{2,3}$/.test(String(borderClass)) ? String(borderClass).replace(/^border-/, 'bg-').replace(/-\d{2,3}$/, '-800') : 'bg-slate-800';
@@ -1015,12 +1083,15 @@
             const isLeaderRole = currentUser?.role === 'leader';
             const canEditThis = canEditEmployee(currentUser, employee);
             // Draggable if: (Not Locked global) OR (Is Leader AND Can Edit This Node)
-            const canDrag = !isLocked || (isLeaderRole && canEditThis);
+            // A ghost (planned transfer) card is moved by editing the real employee, never dragged.
+            const canDrag = !isGhost && (!isLocked || (isLeaderRole && canEditThis));
 
             return (
-                <div draggable={canDrag && !isViewOnly} onDragStart={(e) => canDrag && !isViewOnly && onDragStart && onDragStart(e, employee.id)} className={`relative flex flex-col ${wide ? 'w-[350px] rounded-[10px] border border-slate-300 bg-white shadow-sm' : `w-36 items-center sm:w-40 p-3 border-b-4 shadow-sm ${bgClass} ${borderClass} ${radiusClass}`} transition-transform duration-200 cursor-pointer group ${isSelected?'ring-4 ring-purple-500 scale-105 z-20 shadow-xl':'hover:scale-105'} ${(!canDrag || isViewOnly)?'cursor-default':'draggable-source'} ${wide ? '' : className} ${isPlanned ? 'planned-card' : ''}`} onClick={(e) => { e.stopPropagation(); if(selectionMode) toggleSelection(employee.id); else if(!isViewOnly || (isLeaderRole && canEditThis) || !isLocked) onClick(employee); }} id={`node-${employee.id}`}>
+                <div draggable={canDrag && !isViewOnly} onDragStart={(e) => canDrag && !isViewOnly && onDragStart && onDragStart(e, employee.id)} className={`relative flex flex-col ${wide ? 'w-[350px] rounded-[10px] border border-slate-300 bg-white shadow-sm' : `w-36 items-center sm:w-40 p-3 border-b-4 shadow-sm ${bgClass} ${borderClass} ${radiusClass}`} transition-transform duration-200 cursor-pointer group ${isSelected?'ring-4 ring-purple-500 scale-105 z-20 shadow-xl':'hover:scale-105'} ${(!canDrag || isViewOnly)?'cursor-default':'draggable-source'} ${wide ? '' : className} ${isPlanned ? 'planned-card' : ''} ${isGhost ? 'transfer-card' : ''}`} onClick={(e) => { e.stopPropagation(); if(selectionMode) { if (!isGhost) toggleSelection(employee.id); } else if(!isViewOnly || (isLeaderRole && canEditThis) || !isLocked) onClick(employee); }} id={`node-${employee.id}`}>
                     {!wide && <div className={`absolute top-2 left-2 px-1.5 py-0.5 rounded text-[10px] font-bold text-white ${badgeClass}`}>{isSub?'S':'P'}</div>}
-                    {isPlanned && <div className="absolute -top-2.5 left-1/2 z-30 -translate-x-1/2 whitespace-nowrap rounded-full bg-violet-600 px-2 py-0.5 text-[9px] font-bold uppercase tracking-wide text-white shadow" title={tr("แผนรับคน — ไม่นับรวมในยอดคนปัจจุบัน")}>{tr('แผนรับ')}{employee.startDate ? ` · ${formatDate(employee.startDate)}` : ''}</div>}
+                    {isGhost ? <div className="absolute -top-2.5 left-1/2 z-30 -translate-x-1/2 whitespace-nowrap rounded-full bg-teal-600 px-2 py-0.5 text-[9px] font-bold uppercase tracking-wide text-white shadow" title={tr("แผนโยกย้าย — ยังทำงานที่แผนกเดิม ไม่นับรวมในยอดคนของแผนกนี้")}>{tr('แผนโยกย้าย')}{employee.transferDate ? ` · ${formatDate(employee.transferDate)}` : ''}</div>
+                    : isPlanned && <div className="absolute -top-2.5 left-1/2 z-30 -translate-x-1/2 whitespace-nowrap rounded-full bg-violet-600 px-2 py-0.5 text-[9px] font-bold uppercase tracking-wide text-white shadow" title={tr("แผนรับคน — ไม่นับรวมในยอดคนปัจจุบัน")}>{tr('แผนรับ')}{employee.startDate ? ` · ${formatDate(employee.startDate)}` : ''}</div>}
+                    {movingOut && <div className="absolute -top-2.5 left-1/2 z-30 max-w-[95%] -translate-x-1/2 truncate whitespace-nowrap rounded-full border border-teal-300 bg-teal-50 px-2 py-0.5 text-[9px] font-bold text-teal-700 shadow" title={tr("มีแผนโยกย้ายไปแผนกอื่น (ยังนับอยู่ที่แผนกนี้)")}>➜ {tr('ย้ายไป {d}', { d: transferTargetLabel(employee) })}{employee.transferDate ? ` · ${formatDate(employee.transferDate)}` : ''}</div>}
 
                     {/* [V24] Department Badge for ALL DEPTS view */}
                     {isAllDepts && employee.dept && (
@@ -1042,7 +1113,7 @@
                             <div className={`flex items-center justify-between rounded-t-[9px] px-3 py-1.5 text-white ${headerClass}`}>
                                 <span className="flex items-center gap-1.5 text-[10px] font-bold uppercase tracking-wider">
                                     <span className={`inline-flex h-4 w-4 items-center justify-center rounded text-[10px] font-extrabold ${isSub ? 'bg-orange-500 text-white' : 'bg-white text-slate-900'}`} title={tr(isSub ? 'Subcontract' : 'Permanent')}>{isSub ? 'S' : 'P'}</span>
-                                    {tr(isSub ? 'Subcontract' : 'Permanent')} · {employee.id}
+                                    {tr(isSub ? 'Subcontract' : 'Permanent')} · {shownId}
                                 </span>
                                 <span className="ml-2 min-w-0 truncate text-[10px] opacity-90">{[employee.dept, employee.subDept].filter(Boolean).join(' / ')}</span>
                             </div>
@@ -1057,20 +1128,20 @@
                                     <div className="mt-2 grid grid-cols-[auto_1fr] gap-x-2 gap-y-0.5 text-left text-[10px]">
                                         {['A', 'B'].includes(String(employee.shift || '').toUpperCase()) && <><span className="text-slate-400">{tr('กะ')}</span><b className="text-slate-800">{String(employee.shift).toUpperCase()}</b></>}
                                         {employee.showPhone && employee.phone && <><span className="text-slate-400">{tr('โทร')}</span><b className="text-slate-800">{employee.phone}</b></>}
-                                        {isPlanned ? <><span className="text-violet-500">{tr('เริ่มงาน')}</span><b className="text-violet-700">{employee.startDate ? formatDate(employee.startDate) : tr('ยังไม่กำหนด')}</b></> : employee.startDate && <><span className="text-slate-400">{tr('อายุงาน')}</span><b className="text-slate-800">{calculateTenure(employee.startDate)}</b></>}
+                                        {isGhost ? <><span className="text-teal-600">{tr('แผนโยกย้าย')}</span><b className="text-teal-700">{tr('จาก {d}', { d: [employee.transferFromDept, employee.transferFromSubDept].filter(Boolean).join(' / ') || '-' })}</b><span className="text-teal-600">{tr('วันที่จะย้าย')}</span><b className="text-teal-700">{employee.transferDate ? formatDate(employee.transferDate) : tr('ยังไม่กำหนดวัน')}</b></> : isPlanned ? <><span className="text-violet-500">{tr('เริ่มงาน')}</span><b className="text-violet-700">{employee.startDate ? formatDate(employee.startDate) : tr('ยังไม่กำหนด')}</b></> : employee.startDate && <><span className="text-slate-400">{tr('อายุงาน')}</span><b className="text-slate-800">{calculateTenure(employee.startDate)}</b></>}
                                         {isSub && employee.company && <><span className="text-slate-400">{tr('บริษัท')}</span><b className="text-orange-600">{employee.company}</b></>}
                                     </div>
                                     <div className="mt-auto flex items-center gap-1 pt-2">
                                         {isLeader && canDrag && !isViewOnly && renderGridPill('')}
                                     </div>
                                 </div>
-                                <div className="flex min-w-0 flex-1 cursor-pointer flex-col items-center rounded-br-[9px] p-3" title={`Skill Matrix (คลิกเพื่อดู Radar)\n${skillSummary.tooltip}`} role="button" onClick={(e) => { e.stopPropagation(); openSkillRadar(employee.id); }}>
+                                <div className="flex min-w-0 flex-1 cursor-pointer flex-col items-center rounded-br-[9px] p-3" title={`Skill Matrix (คลิกเพื่อดู Radar)\n${skillSummary.tooltip}`} role="button" onClick={(e) => { e.stopPropagation(); openSkillRadar(shownId); }}>
                                     <div className="flex w-full items-center justify-between">
                                         <span className="text-[9px] font-bold uppercase tracking-wider text-slate-500">{tr('Skill Matrix')}</span>
                                         <span className={`text-xs font-extrabold ${scoreTone}`} title={skillSummary.required ? tr('ผ่านเกณฑ์ / ทักษะที่ตำแหน่งต้องการ') : tr('ทักษะที่ประเมินแล้ว')}>{skillSummary.required ? `${skillSummary.met}/${skillSummary.required}` : skillSummary.rated}{skillSummary.stations > 0 && <span className="ml-1 text-[10px] text-indigo-700" title="สถานีที่ทำได้ระดับ 3 ขึ้นไป">★{skillSummary.stations}</span>}</span>
                                     </div>
                                     <div className="flex flex-1 flex-col items-center justify-center">
-                                        <SkillMiniRadar axes={skillSummary.radar} employeeId={employee.id} width={176} height={132} radius={44}/>
+                                        <SkillMiniRadar axes={skillSummary.radar} employeeId={shownId} width={176} height={132} radius={44}/>
                                         <div className="flex gap-3 text-[9px] text-slate-600">
                                             <span className="flex items-center gap-1"><i className="inline-block h-0.5 w-3 bg-green-600"></i>{tr('ปัจจุบัน')}</span>
                                             <span className="flex items-center gap-1"><i className="inline-block h-0 w-3 border-t-2 border-dashed border-orange-500"></i>{tr('ที่ต้องการ')}</span>
@@ -1083,7 +1154,7 @@
                         <>
                     <div className="relative"><div className="w-14 h-14 sm:w-16 sm:h-16 rounded-full overflow-hidden border-2 border-white shadow-sm bg-gray-200"><img src={formatDriveUrl(employee.image)} referrerPolicy="no-referrer" loading="eager" onError={(e)=>{e.target.onerror=null; e.target.src="https://placehold.co/100x100?text=No+Img"}} style={photoImgStyle(employee)} className="h-full w-full object-cover pointer-events-none"/></div><div className="absolute -bottom-1 -right-1 bg-white rounded-full p-1 shadow"><div className={`w-3 h-3 rounded-full ${statusDotClass(employee)}`}></div></div></div>
                     <div className="mt-2 text-center w-full" style={textColorStyle}>
-                        <p className="text-[10px] sm:text-xs font-bold opacity-60">{employee.id}</p>
+                        <p className="text-[10px] sm:text-xs font-bold opacity-60">{shownId}</p>
                         <h3 className="text-xs sm:text-sm font-bold leading-tight truncate w-full">{employee.name}</h3>
                         <p className="text-[10px] sm:text-xs opacity-70 truncate w-full">{employee.position}</p>
                         {employee.subDept && <p className="text-[9px] sm:text-[10px] text-blue-700 opacity-80 truncate w-full">{employee.subDept}</p>}
@@ -1091,8 +1162,9 @@
                         {employee.showPhone && employee.phone && <p className="text-[10px] bg-gray-100 rounded px-1 mt-0.5 inline-block text-gray-600">📞 {employee.phone}</p>}
                         {isSub && employee.company && <p className="text-[9px] text-orange-600 truncate mt-0.5 font-bold">🏢 {employee.company}</p>}
                         {employee.startDate && !isPlanned && <div className="text-[9px] bg-green-50 text-green-700 px-1 rounded mt-1 border border-green-100 font-medium">⏳ {calculateTenure(employee.startDate)}</div>}
-                        {isPlanned && <div className="text-[9px] bg-violet-50 text-violet-700 px-1 rounded mt-1 border border-violet-200 font-medium">📅 {tr('เริ่ม {d}', { d: employee.startDate ? formatDate(employee.startDate) : tr('ยังไม่กำหนด') })}</div>}
-                        {!isStaging && <SkillCardStrip employeeId={employee.id} />}
+                        {isGhost && <div className="text-[9px] bg-teal-50 text-teal-700 px-1 rounded mt-1 border border-teal-200 font-medium leading-tight">↪ {tr('จาก {d}', { d: [employee.transferFromDept, employee.transferFromSubDept].filter(Boolean).join(' / ') || '-' })}<br/>📅 {tr('ย้ายมา {d}', { d: employee.transferDate ? formatDate(employee.transferDate) : tr('ยังไม่กำหนดวัน') })}</div>}
+                        {isPlanned && !isGhost && <div className="text-[9px] bg-violet-50 text-violet-700 px-1 rounded mt-1 border border-violet-200 font-medium">📅 {tr('เริ่ม {d}', { d: employee.startDate ? formatDate(employee.startDate) : tr('ยังไม่กำหนด') })}</div>}
+                        {!isStaging && <SkillCardStrip employeeId={employee.id} radarId={shownId} />}
                     </div>
                         </>
                     )}
@@ -1158,10 +1230,13 @@
             } : {};
 
             const isLeaderRole = currentUser?.role === 'leader';
-            const canDrag = !isLocked || (isLeaderRole && canEditEmployee(currentUser, employee));
+            // Nobody can be placed under a planned-transfer card: it is a copy of a person who has not moved yet.
+            const isGhost = isTransferGhost(employee);
+            const canDrag = !isGhost && (!isLocked || (isLeaderRole && canEditEmployee(currentUser, employee)));
+            const canTarget = !isGhost && (canDrag || !isLocked);
 
             const handleDropInternal = (e) => { 
-                if(!canDrag && isLocked) return; // Allow if leader rule met
+                if(!canTarget) return; // Allow if leader rule met
                 e.preventDefault(); setIsDragOver(false); 
                 const rawData = e.dataTransfer.getData("empIds"); const droppedIds = rawData ? JSON.parse(rawData) : []; 
                 if(droppedIds.length > 0 && !droppedIds.includes(employee.id)) onDrop(droppedIds, employee.id); 
@@ -1176,8 +1251,8 @@
             return (
                 <div className="flex flex-col items-center">
                     {level > 0 && <div className="h-4 sm:h-6 w-px bg-gray-300"></div>}
-                    <div onDragOver={(e)=>{if(canDrag||!isLocked){e.preventDefault();setIsDragOver(true);}}} onDragLeave={()=>setIsDragOver(false)} onDrop={handleDropInternal} onClick={()=>moveTargetId && (canDrag || !isLocked) && onMoveSelect(employee.id)} className={`relative z-10 group transition-all ${isDragOver?'scale-110 drop-target-hover':''} ${moveTargetId?'cursor-crosshair':''}`}>
-                        {moveTargetId && (canDrag || !isLocked) && <div className="absolute -inset-2 border-2 border-dashed border-blue-400 rounded-2xl bg-blue-50/50 z-20 flex items-center justify-center animate-pulse pointer-events-none"><span className="bg-blue-600 text-white text-[10px] px-2 py-0.5 rounded-full">{tr("เลือกเป็นหัวหน้า")}</span></div>}
+                    <div onDragOver={(e)=>{if(canTarget){e.preventDefault();setIsDragOver(true);}}} onDragLeave={()=>setIsDragOver(false)} onDrop={handleDropInternal} onClick={()=>moveTargetId && canTarget && onMoveSelect(employee.id)} className={`relative z-10 group transition-all ${isDragOver?'scale-110 drop-target-hover':''} ${moveTargetId?'cursor-crosshair':''}`}>
+                        {moveTargetId && canTarget && <div className="absolute -inset-2 border-2 border-dashed border-blue-400 rounded-2xl bg-blue-50/50 z-20 flex items-center justify-center animate-pulse pointer-events-none"><span className="bg-blue-600 text-white text-[10px] px-2 py-0.5 rounded-full">{tr("เลือกเป็นหัวหน้า")}</span></div>}
                         <EmployeeCard employee={employee} onClick={onEdit} onDragStart={(e, id)=>{ const payload = (selectionMode && selectedIds.includes(id)) ? selectedIds : [id]; e.dataTransfer.setData("empIds", JSON.stringify(payload)); }} className={cardColor} isLocked={isLocked} isViewOnly={isViewOnly} themeConf={themeConf} shapeClass={shapeClass} selectionMode={selectionMode} selectedIds={selectedIds} isSelected={selectedIds.includes(employee.id)} toggleSelection={toggleSelection} onReorder={onReorder} onGridColChange={onGridColChange} currentUser={currentUser} isAllDepts={isAllDepts}/>
                         {team && (team.total > 0 || team.planned > 0) && (
                             <div className="absolute left-full top-1/2 z-10 ml-1.5 -translate-y-1/2 whitespace-nowrap rounded-lg border border-gray-200 bg-white/95 px-1.5 py-1 text-[10px] font-semibold leading-tight shadow-sm" title={tr("จำนวนลูกทีมทุกระดับ (ไม่นับผู้ที่ลาออก และไม่นับแผนรับ)")}>
@@ -1188,7 +1263,7 @@
                                 {team.planned > 0 && <div className="mt-0.5 border-t border-dashed border-violet-300 pt-0.5 text-violet-700" title={tr('แผนรับคน (ไม่รวมในยอดลูกทีม)')}>{tr('แผนรับ')} +{team.planned}</div>}
                             </div>
                         )}
-                        {!moveTargetId && (canDrag || !isLocked) && !isViewOnly && !selectionMode && <button onClick={(e)=>{e.stopPropagation();onAddChild(employee);}} className="add-btn absolute -bottom-3 left-1/2 -translate-x-1/2 bg-white text-blue-600 border border-blue-200 rounded-full w-6 h-6 flex items-center justify-center shadow-md active:scale-95"><Icons.Plus size={14}/></button>}
+                        {!moveTargetId && canTarget && !isViewOnly && !selectionMode && <button onClick={(e)=>{e.stopPropagation();onAddChild(employee);}} className="add-btn absolute -bottom-3 left-1/2 -translate-x-1/2 bg-white text-blue-600 border border-blue-200 rounded-full w-6 h-6 flex items-center justify-center shadow-md active:scale-95"><Icons.Plus size={14}/></button>}
                     </div>
                     
                     {subordinates.length > 0 && ( <>
@@ -1292,7 +1367,7 @@
             );
         };
 
-        const EmployeeForm = ({ employee, supervisors, positions, positionRename, depts, subDepartments, onAddSubDept, onDeleteSubDept, onSave, onCancel, onDelete, currentUser, driveUrl, onManagePositions }) => {
+        const EmployeeForm = ({ employee, supervisors, transferGhosts, positions, positionRename, depts, subDepartments, onAddSubDept, onDeleteSubDept, onSave, onCancel, onDelete, currentUser, driveUrl, onManagePositions }) => {
             const safePositions = positions || [];
             const safeDepts = depts || [];
             const [formData, setFormData] = useState({ id: '', name: '', position: '', dept: '', subDept: '', shift: '', reportsTo: '', image: null, status: 'Active', exitDate: '', exitDept: '', exitSubDept: '', type: 'Permanent', company: '', customColor: '', textColor: '#1f2937', startDate: '', phone: '', showPhone: true });
@@ -1327,6 +1402,47 @@
 
             const tenureText = useMemo(() => calculateTenure(formData.startDate), [formData.startDate]);
             const subDeptOptions = useMemo(() => subDepartments?.[formData.dept] || [], [subDepartments, formData.dept]);
+            // ---- Planned transfer (move to another department / line later) ----
+            const canPlanTransfer = currentUser?.role === 'admin' || currentUser?.role === 'supervisor';
+            const [transferConfirmed, setTransferConfirmed] = useState(false);
+            useEffect(() => setTransferConfirmed(false), [employee]);
+            const showTransferSection = isEditMode && !isPlannedEmployee(formData) && !isResignedEmployee(formData);
+            const transferSubOptions = useMemo(() => subDepartments?.[formData.transferDept] || [], [subDepartments, formData.transferDept]);
+            // Slots already filled by someone else's planned transfer.
+            const takenSlots = useMemo(() => new Map((transferGhosts || []).filter(g => g.transferSlotId && String(g.transferOf) !== String(employee?.id)).map(g => [g.transferSlotId, g.name])), [transferGhosts, employee]);
+            const transferSlotOptions = useMemo(() => (supervisors || []).filter(s => s && isPlannedEmployee(s) && s.dept === formData.transferDept && String(s.id) !== String(formData.id)).sort(compareEmployeeCategoryOrder), [supervisors, formData.transferDept, formData.id]);
+            const transferBossOptions = useMemo(() => (supervisors || []).filter(s => {
+                if (!s || String(s.id) === String(formData.id) || isResignedEmployee(s) || isPlannedEmployee(s)) return false;
+                if (String(s.id) === String(formData.transferReportsTo)) return true;
+                const isTopManagement = ['EXECUTIVE', 'MANAGEMENT', 'TOP MANAGEMENT'].includes((s.dept || '').toUpperCase()) || getPositionRank(s.position) >= 6;
+                if (s.dept !== formData.transferDept && !isTopManagement) return false;
+                const lowerPos = (s.position || '').toLowerCase();
+                return !lowerPos.includes('operator') && !lowerPos.includes('feeder');
+            }).sort((a, b) => getPositionRank(b.position) - getPositionRank(a.position) || String(a.name).localeCompare(String(b.name))), [supervisors, formData.id, formData.transferDept, formData.transferReportsTo]);
+            const selectedTransferSlot = useMemo(() => transferSlotOptions.find(s => String(s.id) === String(formData.transferReplaces)) || null, [transferSlotOptions, formData.transferReplaces]);
+            const setTransferDept = (dept) => setFormData(previous => {
+                const next = { ...previous, transferDept: dept, transferSubDept: '', transferReportsTo: '', transferReplaces: '' };
+                if (!dept) TRANSFER_FIELDS.forEach(key => delete next[key]);
+                return next;
+            });
+            const setTransferSlot = (slotId) => setFormData(previous => {
+                const slot = transferSlotOptions.find(s => String(s.id) === String(slotId));
+                return { ...previous, transferReplaces: slotId, transferSubDept: previous.transferSubDept || slot?.subDept || '', transferDate: previous.transferDate || slot?.startDate || '' };
+            });
+            // Apply the plan now: the person moves to the new department / line / supervisor (saved when Save is pressed).
+            const confirmTransfer = () => {
+                const slot = selectedTransferSlot;
+                const reportsTo = formData.transferReportsTo || slot?.reportsTo || '';
+                if (!reportsTo) { alert(tr('กรุณาเลือกหัวหน้าที่แผนกใหม่ หรือช่องแผนรับที่จะแทน')); return; }
+                setFormData(previous => {
+                    const next = { ...previous, dept: previous.transferDept, subDept: previous.transferSubDept || slot?.subDept || '', reportsTo, transferDoneSlot: slot ? String(slot.id) : '' };
+                    if (previous.transferDept !== previous.dept) next.extraSubDepts = [];
+                    if (slot) next.order = slot.order;
+                    TRANSFER_FIELDS.forEach(key => delete next[key]);
+                    return next;
+                });
+                setTransferConfirmed(true);
+            };
             const addSubDepartment = () => {
                 const name = newSubDeptName.trim();
                 if (!formData.dept) return alert(tr('กรุณาเลือกแผนกหลักก่อนเพิ่มแผนกย่อย'));
@@ -1402,6 +1518,46 @@
                             </div>
                             <div className="grid grid-cols-2 gap-4"><div><label className="text-xs text-gray-500">{tr("Reports To")}</label><select value={formData.reportsTo} onChange={e=>setFormData({...formData, reportsTo: e.target.value})} className="w-full border p-2 rounded bg-gray-50"><option value="STAGING">{tr('-- Waiting Area --')}</option><option value="">{tr('-- Top Management --')}</option>{filteredSupervisors.map(s=><option key={s.id} value={s.id}>{s.name} ({s.position}){isResignedEmployee(s) ? tr(' · ลาออกแล้ว') : ''}</option>)}</select></div><div><label className="text-xs text-gray-500">{tr("Type")}</label><select value={formData.type} onChange={e=>setFormData({...formData, type: e.target.value})} className="w-full border p-2 rounded"><option value="Permanent">{tr('Permanent')}</option><option value="Subcontract">{tr('Subcontract')}</option></select></div></div>
                             {formData.type === 'Subcontract' && <div><label className="text-xs text-gray-500">{tr("Company Name")}</label><input value={formData.company} onChange={e=>setFormData({...formData, company: e.target.value})} className="w-full border p-2 rounded" placeholder={tr('Subcontractor Company...')}/></div>}
+                            {showTransferSection && (
+                                <div className="space-y-2 rounded-lg border border-teal-200 bg-teal-50/60 p-3">
+                                    <div className="text-xs font-bold text-teal-800">➜ {tr('แผนโยกย้าย (ย้ายไปแผนก/ไลน์อื่นในอนาคต)')}</div>
+                                    <p className="text-[11px] leading-snug text-teal-700">{tr('ยังอยู่และนับยอดที่แผนกเดิม แผนกปลายทางจะเห็นการ์ดเส้นประของคนนี้ เพื่อรู้ว่ามีคนมาประจำแล้ว')}</p>
+                                    {!canPlanTransfer && <p className="text-[11px] text-gray-500">{tr('เฉพาะ Admin / Supervisor ที่ตั้งแผนโยกย้ายได้')}</p>}
+                                    <div><label className="text-xs text-gray-500">{tr('แผนกปลายทาง')}</label>
+                                        <select value={formData.transferDept || ''} disabled={!canPlanTransfer} onChange={e=>setTransferDept(e.target.value)} className="w-full rounded border bg-white p-2 text-sm">
+                                            <option value="">{tr('-- ไม่มีแผนโยกย้าย --')}</option>
+                                            {safeDepts.map(d=><option key={d} value={d}>{d}</option>)}
+                                            {formData.transferDept && !safeDepts.includes(formData.transferDept) && <option value={formData.transferDept}>{formData.transferDept}</option>}
+                                        </select>
+                                    </div>
+                                    {formData.transferDept && <>
+                                        {transferSlotOptions.length > 0 && <div><label className="text-xs text-gray-500">{tr('มาแทนช่องแผนรับ')}</label>
+                                            <select value={formData.transferReplaces || ''} disabled={!canPlanTransfer} onChange={e=>setTransferSlot(e.target.value)} className="w-full rounded border bg-white p-2 text-sm">
+                                                <option value="">{tr('-- ไม่แทนช่องไหน --')}</option>
+                                                {transferSlotOptions.map(slot => <option key={slot.id} value={slot.id}>{slot.name || slot.id}{slot.subDept ? ` · ${slot.subDept}` : ''}{slot.startDate ? ` · ${formatDate(slot.startDate)}` : ''}{takenSlots.has(String(slot.id)) ? `${tr(' · มีคนแทนแล้ว')} (${takenSlots.get(String(slot.id))})` : ''}</option>)}
+                                            </select>
+                                        </div>}
+                                        <div className="grid grid-cols-2 gap-2">
+                                            <div><label className="text-xs text-gray-500">{tr('ไลน์ / ทีมปลายทาง')}</label>
+                                                <select value={formData.transferSubDept || ''} disabled={!canPlanTransfer} onChange={e=>setFormData(previous=>({...previous, transferSubDept: e.target.value}))} className="w-full rounded border bg-white p-2 text-sm">
+                                                    <option value="">{selectedTransferSlot?.subDept ? `${tr('มาแทนช่องแผนรับ')}: ${selectedTransferSlot.subDept}` : tr('ไม่ระบุแผนกย่อย')}</option>
+                                                    {transferSubOptions.map(name=><option key={name} value={name}>{name}</option>)}
+                                                    {formData.transferSubDept && !transferSubOptions.includes(formData.transferSubDept) && <option value={formData.transferSubDept}>{formData.transferSubDept}</option>}
+                                                </select>
+                                            </div>
+                                            <div><label className="text-xs text-gray-500">{tr('วันที่จะย้าย')}</label><input type="date" value={formData.transferDate || ''} disabled={!canPlanTransfer} onChange={e=>setFormData(previous=>({...previous, transferDate: e.target.value}))} className="w-full rounded border bg-white p-2 text-sm"/></div>
+                                        </div>
+                                        <div><label className="text-xs text-gray-500">{tr('หัวหน้าที่แผนกใหม่')}</label>
+                                            <select value={formData.transferReportsTo || ''} disabled={!canPlanTransfer} onChange={e=>setFormData(previous=>({...previous, transferReportsTo: e.target.value}))} className="w-full rounded border bg-white p-2 text-sm">
+                                                <option value="">{tr('-- ตามช่องแผนรับ / ไม่ระบุ --')}</option>
+                                                {transferBossOptions.map(s=><option key={s.id} value={s.id}>{s.name} ({s.position})</option>)}
+                                            </select>
+                                        </div>
+                                        {canPlanTransfer && <button type="button" onClick={confirmTransfer} className="w-full rounded border border-teal-600 bg-white px-3 py-1.5 text-sm font-bold text-teal-700 hover:bg-teal-600 hover:text-white">✓ {tr('ยืนยันย้ายตอนนี้')}</button>}
+                                    </>}
+                                    {transferConfirmed && <p className="rounded bg-teal-600 px-2 py-1 text-[11px] font-semibold text-white">{tr('ย้ายแผนก/ไลน์/หัวหน้าตามแผนแล้ว กด Save เพื่อบันทึก')}{formData.transferDoneSlot ? ` ${tr('ช่องแผนรับที่ถูกแทนจะถูกลบเมื่อกด Save')}` : ''}</p>}
+                                </div>
+                            )}
                             </>) : (<div className="space-y-4">
                                 <div className="grid grid-cols-2 gap-4 bg-blue-50 p-3 rounded-lg border border-blue-100"><div className="col-span-2"><label className="text-xs text-gray-500 flex items-center justify-between">{tr('Phone Number')} <label className="flex items-center gap-1 cursor-pointer"><input type="checkbox" checked={formData.showPhone} onChange={e=>setFormData({...formData, showPhone: e.target.checked})}/><span className="text-[10px]">{tr("Show on card")}</span></label></label><input type="tel" value={formData.phone} onChange={e=>setFormData({...formData, phone: e.target.value})} className="w-full border p-2 rounded text-sm" placeholder="0xx-xxx-xxxx"/></div><div><label className="text-xs text-gray-500">{tr("Start Date")}</label><input type="date" value={formData.startDate} onChange={e=>setFormData({...formData, startDate: e.target.value})} className="w-full border p-2 rounded text-sm"/></div><div className="flex flex-col justify-end"><div className="text-xs text-gray-500 mb-1">Tenure</div><div className="bg-white border px-2 py-2 rounded text-sm font-bold text-green-700 h-[38px] flex items-center">{tenureText || '-'}</div></div></div>
                                 <div><label className="text-xs text-gray-500 mb-2 block">{tr("Card Color Override")}</label><div className="grid grid-cols-5 gap-2"><button type="button" onClick={()=>setFormData({...formData, customColor: ''})} className={`h-8 rounded-lg border bg-white text-xs ${formData.customColor===''?'ring-2 ring-blue-500':''}`}>{tr("None")}</button>{Object.entries(THEMES).map(([k,t]) => (<button type="button" key={k} onClick={()=>setFormData({...formData, customColor: k})} className={`h-8 rounded-lg ${t.lv0} ${formData.customColor===k?'ring-2 ring-blue-500':''}`}></button>))}</div></div>
@@ -2091,6 +2247,9 @@
             const levelMap = new Map((data.levels || []).map(l => [skillKey(l.employeeId, l.skillId), l.level]));
             (employees || []).forEach(emp => {
                 if (!emp || isResignedEmployee(emp)) return; // planned hires keep their card so the required skills show
+                const key = emp.id;
+                // A planned-transfer card: the person's own levels, against the skills of the line they move to.
+                if (emp.transferOf) emp = { ...emp, id: emp.transferOf };
                 const skills = skillsForEmployee(catalog, emp);
                 if (!skills.length) return;
                 let required = 0, met = 0, stations = 0, rated = 0;
@@ -2105,18 +2264,18 @@
                 if (!required && !rated) return;
                 // Category radar for the wide org-chart card; needs at least 3 categories to draw.
                 const axes = computeSkillRadar(emp, catalog, data.levels, [], 'category').axes;
-                result.set(emp.id, { required, met, stations, rated, tooltip: lines.join('\n'), radar: axes.length >= 3 ? axes : null });
+                result.set(key, { required, met, stations, rated, tooltip: lines.join('\n'), radar: axes.length >= 3 ? axes : null });
             });
             return result;
         };
-        const SkillCardStrip = ({ employeeId }) => {
+        const SkillCardStrip = ({ employeeId, radarId = employeeId }) => {
             const summaries = React.useContext(SkillSummaryContext);
             const summary = summaries?.get(employeeId);
             if (!summary) return null;
             const ratio = summary.required ? summary.met / summary.required : 1;
             const tone = !summary.required ? ['bg-slate-400', 'text-slate-600', 'bg-slate-50 border-slate-200'] : ratio >= 1 ? ['bg-emerald-500', 'text-emerald-700', 'bg-emerald-50 border-emerald-200'] : ratio >= 0.5 ? ['bg-amber-400', 'text-amber-700', 'bg-amber-50 border-amber-200'] : ['bg-rose-500', 'text-rose-700', 'bg-rose-50 border-rose-200'];
             return (
-                <div className={`mb-3 mt-1 w-full cursor-pointer rounded border px-1 py-0.5 ${tone[2]}`} title={`Skill Matrix (คลิกเพื่อดู Radar)\n${summary.tooltip}`} onClick={(e) => { e.stopPropagation(); openSkillRadar(employeeId); }} role="button">
+                <div className={`mb-3 mt-1 w-full cursor-pointer rounded border px-1 py-0.5 ${tone[2]}`} title={`Skill Matrix (คลิกเพื่อดู Radar)\n${summary.tooltip}`} onClick={(e) => { e.stopPropagation(); openSkillRadar(radarId); }} role="button">
                     <div className={`flex items-center justify-between gap-1 text-[9px] font-bold ${tone[1]}`}>
                         <span>🎓 Skill {summary.required ? `${summary.met}/${summary.required}` : `${summary.rated} ทักษะ`}</span>
                         {summary.stations > 0 && <span className="rounded bg-white/80 px-1 text-[8px] text-indigo-700" title="จำนวนสถานีที่ทำได้ระดับ 3 ขึ้นไป">★{summary.stations}</span>}
@@ -5055,6 +5214,12 @@
                     subDept: String(data?.subDept ?? '').trim()
                 };
                 if (Array.isArray(cleanData.extraSubDepts)) cleanData.extraSubDepts = [...new Set(cleanData.extraSubDepts.map(item => String(item || '').trim()).filter(item => item && item !== cleanData.subDept))];
+                // Planned transfer: keep the fields only while a destination is set (and only for current employees).
+                if (String(cleanData.transferDept || '').trim() && !isPlannedEmployee(cleanData) && !isResignedEmployee(cleanData)) TRANSFER_FIELDS.forEach(key => { cleanData[key] = String(cleanData[key] ?? '').trim(); });
+                else TRANSFER_FIELDS.forEach(key => delete cleanData[key]);
+                // "Confirm transfer now" filled a planned-hire slot: that slot is removed with this save.
+                const filledSlotId = String(cleanData.transferDoneSlot || '').trim();
+                delete cleanData.transferDoneSlot;
                 delete cleanData.isNew;
                 data = cleanData;
                 // 1. Validation: ID Required
@@ -5118,6 +5283,26 @@
                         const updatedSub = { ...sub, reportsTo: data.id };
                         updates.push(updatedSub); // Add to updates list
                     });
+                    // Planned transfers that point at the old ID (as new supervisor or as the slot they fill).
+                    allEmployeesCopy.forEach(other => {
+                        const pointsHere = String(other.transferReportsTo || '') === String(originalId) || String(other.transferReplaces || '') === String(originalId);
+                        if (!pointsHere || String(other.id) === String(originalId)) return;
+                        const existing = updates.find(u => String(u.id) === String(other.id));
+                        const base = existing || { ...other };
+                        if (String(base.transferReportsTo || '') === String(originalId)) base.transferReportsTo = data.id;
+                        if (String(base.transferReplaces || '') === String(originalId)) base.transferReplaces = data.id;
+                        if (!existing) updates.push(base);
+                    });
+                }
+
+                // 4b. A confirmed transfer that filled a planned-hire slot: drop the slot, and move anyone under it to this person.
+                const filledSlot = filledSlotId && filledSlotId !== String(data.id) ? allEmployeesCopy.find(e => String(e.id) === filledSlotId && isPlannedEmployee(e)) : null;
+                if (filledSlot) {
+                    allEmployeesCopy.filter(e => String(e.reportsTo) === filledSlotId && String(e.id) !== String(originalId)).forEach(sub => {
+                        const existing = updates.find(u => String(u.id) === String(sub.id));
+                        if (existing) existing.reportsTo = data.id; else updates.push({ ...sub, reportsTo: data.id });
+                    });
+                    updates = updates.filter(u => String(u.id) !== filledSlotId);
                 }
 
                 // 5. Merge Data
@@ -5136,6 +5321,11 @@
                 // 6. Commit
                 // If the ID changed, remove the old cloud record after adding the new one.
                 const deletes = idChanged ? [String(originalId)] : [];
+                if (filledSlot) {
+                    deletes.push(filledSlotId);
+                    const slotIndex = newData.findIndex(e => String(e.id) === filledSlotId);
+                    if (slotIndex >= 0) newData.splice(slotIndex, 1);
+                }
                 const renames = idChanged ? [{ fromId: String(originalId), toId: String(data.id) }] : [];
                 updateStateFull(newData, updates, deletes, {}, renames);
                 setIsModalOpen(false); 
@@ -5570,7 +5760,9 @@
                 }).catch(() => {});
                 return () => { cancelled = true; };
             }, [viewMode, currentUser, driveUrl, appApiCall]);
-            const chartSkillSummaries = useMemo(() => showSkillOnChart ? computeSkillSummaries(employees, chartSkillData) : null, [showSkillOnChart, employees, chartSkillData]);
+            // Dashed copies of people with a planned transfer, shown in the chart of the department they will move to.
+            const transferGhosts = useMemo(() => buildTransferGhosts(employees), [employees]);
+            const chartSkillSummaries = useMemo(() => showSkillOnChart ? computeSkillSummaries([...employees, ...transferGhosts], chartSkillData) : null, [showSkillOnChart, employees, transferGhosts, chartSkillData]);
             const handleSkillSessionExpired = useCallback(() => { localStorage.removeItem('currentUser'); setCurrentUser(null); }, []);
 
             // *** FIXED ZONE: ALL HOOKS ARE ABOVE THIS LINE ***
@@ -5586,7 +5778,9 @@
             const scopedPlannedCount = plannedEmployees.filter(e => currentDept === 'ALL' || e.dept === currentDept).length;
             const scopedHistoryCount = resignedEmployees.filter(e => currentDept === 'ALL' || (e.exitDept || e.dept) === currentDept).length;
             const stagingEmployees = validEmployees.filter(e => e.reportsTo === 'STAGING' && (currentDept === 'ALL' || e.dept === currentDept) && (!searchTerm || (e.name || '').toLowerCase().includes(searchTerm.toLowerCase())));
-            const deptChartEmployees = validEmployees.filter(e => e.reportsTo !== 'STAGING' && (currentDept === 'ALL' || e.dept === currentDept) && (showPlannedOnChart || !isPlannedEmployee(e)));
+            // Planned-hire slots that a planned transfer fills are replaced on the chart by that person's ghost card.
+            const transferFilledSlots = transferReplacedSlotIds(transferGhosts);
+            const deptChartEmployees = [...validEmployees.filter(e => !transferFilledSlots.has(String(e.id))), ...transferGhosts].filter(e => e.reportsTo !== 'STAGING' && (currentDept === 'ALL' || e.dept === currentDept) && (showPlannedOnChart || !isPlannedEmployee(e)));
             // Chain focus narrows the chart and every export (PDF, Excel, JD, ID cards) to one line of command.
             const chainScope = chartFocus ? computeChainScope(deptChartEmployees, chartFocus) : null;
             const filteredAll = chainScope ? deptChartEmployees.filter(e => chainScope.has(e.id)) : deptChartEmployees;
@@ -5742,7 +5936,7 @@
                                         <SkillSummaryContext.Provider value={chartSkillSummaries}>
                                         <ChartFocusContext.Provider value={chartFocusValue}>
                                         <div className="flex gap-16 justify-center">
-                                            {rootEmployees.map(root => <EmployeeNode key={root.id} employee={root} allEmployees={filteredAll} onEdit={(e)=>{setEditingEmployee({...e, isNew:false}); setIsModalOpen(true);}} onDrop={handleDropNode} isLocked={isLocked} themeConf={THEMES[appTheme]} shapeClass={appShape} selectionMode={selectionMode} selectedIds={selectedIds} toggleSelection={(id)=>setSelectedIds(prev=>prev.includes(id)?prev.filter(x=>x!==id):[...prev, id])} onAddChild={(p)=>{setEditingEmployee({isNew:true, reportsTo:p.id, dept:p.dept}); setIsModalOpen(true);}} layoutThreshold={layoutThreshold} searchTerm={searchTerm} onReorder={handleReorder} onGridColChange={handleGridColChange} currentUser={currentUser} isAllDepts={currentDept === 'ALL'}/>)}
+                                            {rootEmployees.map(root => <EmployeeNode key={root.id} employee={root} allEmployees={filteredAll} onEdit={(e)=>{const real = isTransferGhost(e) ? employees.find(x => String(x.id) === String(e.transferOf)) : e; if (!real) return; setEditingEmployee({...real, isNew:false}); setIsModalOpen(true);}} onDrop={handleDropNode} isLocked={isLocked} themeConf={THEMES[appTheme]} shapeClass={appShape} selectionMode={selectionMode} selectedIds={selectedIds} toggleSelection={(id)=>setSelectedIds(prev=>prev.includes(id)?prev.filter(x=>x!==id):[...prev, id])} onAddChild={(p)=>{setEditingEmployee({isNew:true, reportsTo:p.id, dept:p.dept}); setIsModalOpen(true);}} layoutThreshold={layoutThreshold} searchTerm={searchTerm} onReorder={handleReorder} onGridColChange={handleGridColChange} currentUser={currentUser} isAllDepts={currentDept === 'ALL'}/>)}
                                         </div>
                                         </ChartFocusContext.Provider>
                                         </SkillSummaryContext.Provider>
@@ -5789,7 +5983,7 @@
                                                         <td className="px-4 py-3 text-sm text-gray-600">{['A', 'B'].includes(String(emp.shift || '').toUpperCase()) ? <span className="rounded-full bg-indigo-100 px-2 py-0.5 text-xs font-bold text-indigo-700">กะ {String(emp.shift).toUpperCase()}</span> : <span className="text-gray-400">{tr("ไม่มีกะ")}</span>}</td>
                                                         <td className="px-4 py-3 text-sm text-gray-600">{emp.position}</td>
                                                         <td className="px-4 py-3 text-sm"><span className={`px-2 py-1 rounded-full text-xs font-bold ${emp.type==='Permanent'?'bg-green-100 text-green-800':'bg-orange-100 text-orange-800'}`}>{emp.type}</span></td>
-                                                        <td className="px-4 py-3 text-sm"><span className={`w-2 h-2 rounded-full inline-block mr-2 ${statusDotClass(emp)}`}></span>{isPlannedEmployee(emp) ? 'Planned (แผนรับ)' : emp.status}</td>
+                                                        <td className="px-4 py-3 text-sm"><span className={`w-2 h-2 rounded-full inline-block mr-2 ${statusDotClass(emp)}`}></span>{isPlannedEmployee(emp) ? 'Planned (แผนรับ)' : emp.status}{(() => { const filler = transferGhosts.find(g => g.transferSlotId === String(emp.id)); return filler ? <span className="ml-2 rounded bg-teal-100 px-1.5 py-0.5 text-[10px] font-bold text-teal-700">{tr('มีคนโยกมาแทน: {n}', { n: `${filler.name} (${filler.transferOf})` })}</span> : null; })()}{hasPlannedTransfer(emp) && !isPlannedEmployee(emp) && <span className="ml-2 rounded bg-teal-50 px-1.5 py-0.5 text-[10px] font-bold text-teal-700" title={tr('มีแผนโยกย้ายไปแผนกอื่น (ยังนับอยู่ที่แผนกนี้)')}>➜ {transferTargetLabel(emp)}{emp.transferDate ? ` · ${formatDate(emp.transferDate)}` : ''}</span>}</td>
                                                         <td className="px-4 py-3 text-sm text-gray-500">{emp.phone}</td>
                                                         <td className="px-4 py-3 text-sm text-gray-500"><div>{formatDate(emp.startDate)}</div><div className="text-[10px] text-gray-400">{calculateTenure(emp.startDate)}</div></td>
                                                         <td className="px-4 py-3 text-sm text-gray-500">{emp.company}</td>
@@ -5828,7 +6022,7 @@
                         const target = employees.find(e => String(e.id) === String(jobDescriptionId));
                         return target ? <JobDescriptionModal key={target.id} employee={target} manager={employees.find(e => String(e.id) === String(target.reportsTo))} canEdit={canEditJobDescription(currentUser, target)} onSave={handleSaveJobDescription} onTranslate={handleTranslateJobDescription} onClose={() => setJobDescriptionId(null)} /> : null;
                     })()}
-                    {isModalOpen && <EmployeeForm employee={editingEmployee} supervisors={employees} positions={positions} positionRename={positionRename} depts={departments} subDepartments={subDepartments} onAddSubDept={handleAddSubDepartment} onDeleteSubDept={handleDeleteSubDepartment} onSave={handleSave} onCancel={()=>setIsModalOpen(false)} onDelete={handleDelete} currentUser={currentUser} driveUrl={driveUrl} onManagePositions={()=>setIsManagePositionsOpen(true)}/>}
+                    {isModalOpen && <EmployeeForm employee={editingEmployee} supervisors={employees} transferGhosts={transferGhosts} positions={positions} positionRename={positionRename} depts={departments} subDepartments={subDepartments} onAddSubDept={handleAddSubDepartment} onDeleteSubDept={handleDeleteSubDepartment} onSave={handleSave} onCancel={()=>setIsModalOpen(false)} onDelete={handleDelete} currentUser={currentUser} driveUrl={driveUrl} onManagePositions={()=>setIsManagePositionsOpen(true)}/>}
 
                     {pendingShiftDrop && <div className="fixed inset-0 z-[120] flex items-center justify-center bg-slate-950/50 p-4" role="dialog" aria-modal="true" aria-labelledby="drop-shift-title">
                         <div className="w-full max-w-md overflow-hidden rounded-2xl bg-white shadow-2xl">
