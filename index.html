@@ -3147,8 +3147,8 @@
                                             <div className="flex items-center gap-2">
                                                 {!printMode && <button type="button" onClick={() => openSkillRadar(row.emp.id)} title="ดู Skill Radar" aria-label={`ดู Skill Radar ของ ${row.emp.name}`} className="shrink-0 rounded-full hover:ring-2 hover:ring-blue-400"><SkillAvatar employee={row.emp} size={30}/></button>}
                                                 <div className="min-w-0">
-                                                    <div className={`${trunc} font-semibold text-gray-900`}>{isPlannedEmployee(row.emp) && <span className="mr-1 rounded bg-violet-600 px-1 text-[9px] font-bold text-white" title="แผนรับคน — ยังไม่ได้เข้างาน แสดงเพื่อดูว่าต้องอบรมทักษะอะไร (ไม่นับในยอดสรุปด้านล่าง)">แผนรับ</span>}{row.emp.name}{skillLine(row.emp.subDept) !== line && <span className="ml-1 rounded bg-sky-100 px-1 text-[9px] font-bold text-sky-700" title={`ไลน์หลัก: ${skillLine(row.emp.subDept) || SKILL_NO_LINE_LABEL} · ดูแลไลน์นี้เพิ่ม`}>+ ไลน์หลัก {skillLine(row.emp.subDept) || SKILL_NO_LINE_LABEL}</span>}</div>
-                                                    <div className={`${trunc} text-[10px] text-gray-500`}>{row.emp.id} · {row.emp.position || '-'}{row.emp.shift ? ` · กะ ${row.emp.shift}` : ''}{row.emp.startDate ? (isPlannedEmployee(row.emp) ? ` · เริ่ม ${formatDate(row.emp.startDate)}` : ` · ${calculateTenure(row.emp.startDate)}`) : ''}</div>
+                                                    <div className={`${trunc} font-semibold text-gray-900`}>{isTransferGhost(row.emp) ? <span className="mr-1 rounded bg-teal-600 px-1 text-[9px] font-bold text-white" title={`แผนโยกย้ายจาก ${[row.emp.transferFromDept, row.emp.transferFromSubDept].filter(Boolean).join(' / ')} — ยังทำงานที่แผนกเดิม แสดงเพื่อดูว่าต้องอบรมทักษะอะไร (ไม่นับในยอดสรุปด้านล่าง)`}>แผนโยกย้าย</span> : isPlannedEmployee(row.emp) && <span className="mr-1 rounded bg-violet-600 px-1 text-[9px] font-bold text-white" title="แผนรับคน — ยังไม่ได้เข้างาน แสดงเพื่อดูว่าต้องอบรมทักษะอะไร (ไม่นับในยอดสรุปด้านล่าง)">แผนรับ</span>}{row.emp.name}{skillLine(row.emp.subDept) !== line && <span className="ml-1 rounded bg-sky-100 px-1 text-[9px] font-bold text-sky-700" title={`ไลน์หลัก: ${skillLine(row.emp.subDept) || SKILL_NO_LINE_LABEL} · ดูแลไลน์นี้เพิ่ม`}>+ ไลน์หลัก {skillLine(row.emp.subDept) || SKILL_NO_LINE_LABEL}</span>}</div>
+                                                    <div className={`${trunc} text-[10px] text-gray-500`}>{row.emp.id} · {row.emp.position || '-'}{row.emp.shift ? ` · กะ ${row.emp.shift}` : ''}{row.emp.startDate && !isTransferGhost(row.emp) ? (isPlannedEmployee(row.emp) ? ` · เริ่ม ${formatDate(row.emp.startDate)}` : ` · ${calculateTenure(row.emp.startDate)}`) : ''}{isTransferGhost(row.emp) ? ` · จาก ${[row.emp.transferFromDept, row.emp.transferFromSubDept].filter(Boolean).join('/')}${row.emp.transferDate ? ` · ย้าย ${formatDate(row.emp.transferDate)}` : ''}` : ''}</div>
                                                 </div>
                                             </div>
                                         </td>
@@ -3239,7 +3239,14 @@
                 return levelMap.get(key)?.level ?? null;
             }, [draft, levelMap]);
             const skills = useMemo(() => skillsForLine(data.catalog, dept, line), [data.catalog, dept, line]);
-            const lineEmployees = useMemo(() => employees.filter(e => !isResignedEmployee(e) && e.dept === dept && inSkillLine(e, line)), [employees, dept, line]);
+            // People planned to move into this line show up as planned rows (their own levels, this line's skills). A planned-hire slot they fill is hidden.
+            const lineEmployees = useMemo(() => {
+                const ghosts = buildTransferGhosts(employees).filter(g => g.dept === dept && skillLine(g.subDept) === line).map(g => ({ ...g, id: g.transferOf }));
+                const slots = transferReplacedSlotIds(ghosts);
+                const own = employees.filter(e => !isResignedEmployee(e) && e.dept === dept && inSkillLine(e, line) && !slots.has(String(e.id)));
+                const ownIds = new Set(own.map(e => String(e.id)));
+                return [...own, ...ghosts.filter(g => !ownIds.has(String(g.id)))];
+            }, [employees, dept, line]);
             const plannedHere = lineEmployees.filter(isPlannedEmployee).length;
             const positionsHere = [...new Set(lineEmployees.map(e => e.position).filter(Boolean))].sort((a, b) => getPositionRank(b) - getPositionRank(a) || a.localeCompare(b));
             const query = String(searchTerm || '').trim().toLowerCase();
